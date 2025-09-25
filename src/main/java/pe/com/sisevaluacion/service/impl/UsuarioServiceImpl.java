@@ -2,168 +2,345 @@ package pe.com.sisevaluacion.service.impl;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import lombok.RequiredArgsConstructor;
-import pe.com.sisevaluacion.entity.UsuarioEntity;
-import pe.com.sisevaluacion.exception.DuplicateResourceException;
-import pe.com.sisevaluacion.exception.ResourceNotFoundException;
+import lombok.extern.slf4j.Slf4j;
+import pe.com.sisevaluacion.dto.UsuarioDTO;
+import pe.com.sisevaluacion.dto.UsuarioPatchDTO;
+import pe.com.sisevaluacion.dto.UsuarioRequestDTO;
+import pe.com.sisevaluacion.dto.UsuarioResponseDTO;
+import pe.com.sisevaluacion.entity.RolEntity;
+import pe.com.sisevaluacion.entity.TipoDocumentoEntity;
+import pe.com.sisevaluacion.entity.base.UsuarioEntity;
+import pe.com.sisevaluacion.mapper.UsuarioMapper;
 import pe.com.sisevaluacion.repository.UsuarioRepository;
 import pe.com.sisevaluacion.service.UsuarioService;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class UsuarioServiceImpl implements UsuarioService {
 
 	private final UsuarioRepository usuarioRepository;
+	private final UsuarioMapper usuarioMapper;
+	private final PasswordEncoder passwordEncoder;
+
+	@Override
+	@Transactional(readOnly = true)
+	public List<UsuarioDTO> findAll() {
+		log.info("Buscando todos los usuarios");
+		return usuarioRepository.findAll().stream().map(usuarioMapper::usuarioToUsuarioDTO)
+				.collect(Collectors.toList());
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public Optional<UsuarioDTO> findById(Integer id) {
+		log.info("Buscando usuario por ID: {}", id);
+		return usuarioRepository.findById(id).map(usuarioMapper::usuarioToUsuarioDTO);
+	}
 
 	@Override
 	@Transactional
-	public UsuarioEntity crearUsuario(UsuarioEntity usuario) {
-		if (usuarioRepository.existsByNumeroDocumento(usuario.getNumeroDocumento())) {
-			throw new DuplicateResourceException("Usuario", "número de documento", usuario.getNumeroDocumento());
+	public UsuarioResponseDTO create(UsuarioRequestDTO usuarioRequestDTO) {
+		log.info("Creando nuevo usuario: {}", usuarioRequestDTO.getEmail());
+
+		// Validar que el email no exista
+		if (usuarioRepository.existsByEmail(usuarioRequestDTO.getEmail())) {
+			throw new RuntimeException("El email ya está registrado");
 		}
+
+		// Validar que el número de documento no exista
+		if (usuarioRepository.existsByNumeroDocumento(usuarioRequestDTO.getNumeroDocumento())) {
+			throw new RuntimeException("El número de documento ya está registrado");
+		}
+
+		// Mapear DTO a Entity
+		UsuarioEntity usuarioEntity = usuarioMapper.usuarioRequestToUsuarioEntity(usuarioRequestDTO);
+
+		// Cifrar password
+		usuarioEntity.setPassword(passwordEncoder.encode(usuarioRequestDTO.getPassword()));
+
+		// Establecer estado activo por defecto
+		usuarioEntity.setEstado(true);
+
+		// Guardar en base de datos
+		UsuarioEntity usuarioGuardado = usuarioRepository.save(usuarioEntity);
+
+		UsuarioEntity usuarioCompleto = usuarioRepository.findById(usuarioGuardado.getId())
+				.orElseThrow(() -> new RuntimeException("Error al recuperar usuario creado"));
+
+		// Crear respuesta con la entidad completa
+		UsuarioResponseDTO response = usuarioMapper.usuarioToUsuarioResponseDTO(usuarioCompleto);
+		response.setMensaje("Usuario creado exitosamente");
+
+		log.info("Usuario creado con ID: {}", usuarioGuardado.getId());
+		return response;
+	}
+
+	@Override
+	@Transactional
+	public UsuarioResponseDTO update(Integer id, UsuarioRequestDTO usuarioRequestDTO) {
+		log.info("Actualizando usuario con ID: {}", id);
+
+		// Buscar usuario existente
+		UsuarioEntity usuarioExistente = usuarioRepository.findById(id)
+				.orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + id));
+
+		// Validar email único (si cambió)
+		if (!usuarioExistente.getEmail().equals(usuarioRequestDTO.getEmail())
+				&& usuarioRepository.existsByEmail(usuarioRequestDTO.getEmail())) {
+			throw new RuntimeException("El email ya está registrado");
+		}
+
+		// Validar número de documento único (si cambió)
+		if (!usuarioExistente.getNumeroDocumento().equals(usuarioRequestDTO.getNumeroDocumento())
+				&& usuarioRepository.existsByNumeroDocumento(usuarioRequestDTO.getNumeroDocumento())) {
+			throw new RuntimeException("El número de documento ya está registrado");
+		}
+
+		// Actualizar entity con datos del DTO
+		usuarioMapper.updateUsuarioFromRequest(usuarioExistente, usuarioRequestDTO);
+
+		// Cifrar nueva password si se proporcionó
+		if (usuarioRequestDTO.getPassword() != null && !usuarioRequestDTO.getPassword().trim().isEmpty()) {
+			usuarioExistente.setPassword(passwordEncoder.encode(usuarioRequestDTO.getPassword()));
+		}
+
+		// Guardar cambios
+		UsuarioEntity usuarioActualizado = usuarioRepository.save(usuarioExistente);
+
+		UsuarioEntity usuarioCompleto = usuarioRepository.findById(usuarioActualizado.getId())
+				.orElseThrow(() -> new RuntimeException("Error al recuperar usuario actualizado"));
+
+		// Crear respuesta
+		UsuarioResponseDTO response = usuarioMapper.usuarioToUsuarioResponseDTO(usuarioCompleto);
+		response.setMensaje("Usuario actualizado exitosamente");
+
+		log.info("Usuario actualizado con ID: {}", id);
+		return response;
+	}
+
+	@Override
+	@Transactional
+	public void delete(Integer id) {
+		log.info("Eliminando usuario con ID: {}", id);
+
+		UsuarioEntity usuario = usuarioRepository.findById(id)
+				.orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + id));
+
+		usuarioRepository.delete(usuario);
+		log.info("Usuario eliminado con ID: {}", id);
+	}
+
+	@Override
+	@Transactional
+	public void activate(Integer id) {
+		log.info("Activando usuario con ID: {}", id);
+
+		UsuarioEntity usuario = usuarioRepository.findById(id)
+				.orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + id));
 
 		usuario.setEstado(true);
-		return usuarioRepository.save(usuario);
+		usuarioRepository.save(usuario);
+		log.info("Usuario activado con ID: {}", id);
 	}
 
 	@Override
 	@Transactional
-	public UsuarioEntity actualizarUsuarioCompleto(Long id, UsuarioEntity usuario) {
-		return usuarioRepository.findById(id).map(usuarioExistente -> {
-			if (!usuarioExistente.getNumeroDocumento().equals(usuario.getNumeroDocumento())
-					&& usuarioRepository.existsByNumeroDocumento(usuario.getNumeroDocumento())) {
-				throw new DuplicateResourceException("Usuario", "número de documento", usuario.getNumeroDocumento());
-			}
+	public void deactivate(Integer id) {
+		log.info("Desactivando usuario con ID: {}", id);
 
-			usuarioExistente.setNombre(usuario.getNombre());
-			usuarioExistente.setSegundoNombre(usuario.getSegundoNombre());
-			usuarioExistente.setApellidoPaterno(usuario.getApellidoPaterno());
-			usuarioExistente.setApellidoMaterno(usuario.getApellidoMaterno());
-			usuarioExistente.setTipoDocumento(usuario.getTipoDocumento());
-			usuarioExistente.setNumeroDocumento(usuario.getNumeroDocumento());
-			usuarioExistente.setRol(usuario.getRol());
-			usuarioExistente.setEstado(usuario.isEstado());
+		UsuarioEntity usuario = usuarioRepository.findById(id)
+				.orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + id));
 
-			return usuarioRepository.save(usuarioExistente);
-		}).orElseThrow(() -> new ResourceNotFoundException("Usuario", id));
-	}
-
-	@Override
-	@Transactional
-	public UsuarioEntity actualizarUsuarioParcial(Long id, UsuarioEntity usuario) {
-		return usuarioRepository.findById(id).map(usuarioExistente -> {
-			if (usuario.getNombre() != null) {
-				usuarioExistente.setNombre(usuario.getNombre());
-			}
-			if (usuario.getSegundoNombre() != null) {
-				usuarioExistente.setSegundoNombre(usuario.getSegundoNombre());
-			}
-			if (usuario.getApellidoPaterno() != null) {
-				usuarioExistente.setApellidoPaterno(usuario.getApellidoPaterno());
-			}
-			if (usuario.getApellidoMaterno() != null) {
-				usuarioExistente.setApellidoMaterno(usuario.getApellidoMaterno());
-			}
-			if (usuario.getTipoDocumento() != null) {
-				usuarioExistente.setTipoDocumento(usuario.getTipoDocumento());
-			}
-			if (usuario.getNumeroDocumento() != null
-					&& !usuarioExistente.getNumeroDocumento().equals(usuario.getNumeroDocumento())) {
-				if (usuarioRepository.existsByNumeroDocumento(usuario.getNumeroDocumento())) {
-					throw new DuplicateResourceException("Usuario", "número de documento",
-							usuario.getNumeroDocumento());
-				}
-				usuarioExistente.setNumeroDocumento(usuario.getNumeroDocumento());
-			}
-			if (usuario.getRol() != null) {
-				usuarioExistente.setRol(usuario.getRol());
-			}
-			usuarioExistente.setEstado(usuario.isEstado());
-
-			return usuarioRepository.save(usuarioExistente);
-		}).orElseThrow(() -> new ResourceNotFoundException("Usuario", id));
-	}
-
-	@Override
-	@Transactional
-	public void darDeBajaUsuario(Long id) {
-		if (!usuarioRepository.existsById(id)) {
-			throw new ResourceNotFoundException("Usuario", id);
-		}
-		usuarioRepository.darDeBaja(id);
-	}
-
-	@Override
-	@Transactional
-	public void darDeAltaUsuario(Long id) {
-		if (!usuarioRepository.existsById(id)) {
-			throw new ResourceNotFoundException("Usuario", id);
-		}
-		usuarioRepository.darDeAlta(id);
-	}
-
-	@Override
-	@Transactional
-	public void eliminarUsuarioFisicamente(Long id) {
-		if (!usuarioRepository.existsById(id)) {
-			throw new ResourceNotFoundException("Usuario", id);
-		}
-		usuarioRepository.eliminarFisicamente(id);
+		usuario.setEstado(false);
+		usuarioRepository.save(usuario);
+		log.info("Usuario desactivado con ID: {}", id);
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public List<UsuarioEntity> listarTodosUsuarios() {
-		return usuarioRepository.findAll();
+	public List<UsuarioDTO> findAllActive() {
+		log.info("Buscando usuarios activos");
+		return usuarioRepository.findByEstadoTrue().stream().map(usuarioMapper::usuarioToUsuarioDTO)
+				.collect(Collectors.toList());
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public Optional<UsuarioEntity> buscarUsuarioPorId(Long id) {
-		return usuarioRepository.findById(id);
+	public List<UsuarioDTO> findAllInactive() {
+		log.info("Buscando usuarios inactivos");
+		return usuarioRepository.findByEstadoFalse().stream().map(usuarioMapper::usuarioToUsuarioDTO)
+				.collect(Collectors.toList());
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public Optional<UsuarioEntity> buscarUsuarioPorDocumento(String numeroDocumento) {
-		return usuarioRepository.findByNumeroDocumento(numeroDocumento);
+	public Optional<UsuarioDTO> findByEmail(String email) {
+		log.info("Buscando usuario por email: {}", email);
+		return usuarioRepository.findByEmail(email).map(usuarioMapper::usuarioToUsuarioDTO);
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public List<UsuarioEntity> buscarUsuariosPorEstado(boolean estado) {
-		return usuarioRepository.findByEstado(estado);
+	public Optional<UsuarioDTO> findByNumeroDocumento(String numeroDocumento) {
+		log.info("Buscando usuario por número de documento: {}", numeroDocumento);
+		return usuarioRepository.findByNumeroDocumento(numeroDocumento).map(usuarioMapper::usuarioToUsuarioDTO);
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public List<UsuarioEntity> buscarUsuariosPorRol(String rol) {
-		return usuarioRepository.findByRol(rol);
+	public List<UsuarioDTO> findByNombre(String nombre) {
+		log.info("Buscando usuarios por nombre: {}", nombre);
+		return usuarioRepository.findByNombre(nombre).stream().map(usuarioMapper::usuarioToUsuarioDTO)
+				.collect(Collectors.toList());
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public List<UsuarioEntity> buscarUsuariosPorTipoDocumento(Byte tipoDocumento) {
-		return usuarioRepository.findByTipoDocumento(tipoDocumento);
+	public List<UsuarioDTO> findByApellidoPaterno(String apellidoPaterno) {
+		log.info("Buscando usuarios por apellido paterno: {}", apellidoPaterno);
+		return usuarioRepository.findByApellidoPaterno(apellidoPaterno).stream().map(usuarioMapper::usuarioToUsuarioDTO)
+				.collect(Collectors.toList());
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public boolean existeUsuarioPorDocumento(String numeroDocumento) {
+	public List<UsuarioDTO> findByNombreContaining(String nombre) {
+		log.info("Buscando usuarios por nombre que contenga: {}", nombre);
+		return usuarioRepository.findByNombreContaining(nombre).stream().map(usuarioMapper::usuarioToUsuarioDTO)
+				.collect(Collectors.toList());
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public List<UsuarioDTO> findByApellidoPaternoContaining(String apellidoPaterno) {
+		log.info("Buscando usuarios por apellido paterno que contenga: {}", apellidoPaterno);
+		return usuarioRepository.findByApellidoPaternoContaining(apellidoPaterno).stream()
+				.map(usuarioMapper::usuarioToUsuarioDTO).collect(Collectors.toList());
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public boolean existsByEmail(String email) {
+		return usuarioRepository.existsByEmail(email);
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public boolean existsByNumeroDocumento(String numeroDocumento) {
 		return usuarioRepository.existsByNumeroDocumento(numeroDocumento);
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public List<UsuarioEntity> buscarUsuariosPorNombre(String nombre) {
-		return usuarioRepository.findByNombreContainingIgnoreCase(nombre);
+	public List<UsuarioDTO> findByNombreAndApellidoPaterno(String nombre, String apellidoPaterno) {
+		log.info("Buscando usuarios por nombre: {} y apellido paterno: {}", nombre, apellidoPaterno);
+		return usuarioRepository.findByNombreAndApellidoPaterno(nombre, apellidoPaterno).stream()
+				.map(usuarioMapper::usuarioToUsuarioDTO).collect(Collectors.toList());
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public List<UsuarioEntity> buscarUsuariosPorApellido(String apellidoPaterno) {
-		return usuarioRepository.findByApellidoPaterno(apellidoPaterno);
+	public List<UsuarioDTO> findByRol(String rolNombre) {
+		log.info("Buscando usuarios por rol: {}", rolNombre);
+		// Este método requeriría una consulta más compleja o un join
+		// Por ahora retornamos todos y filtramos por nombre de rol
+		return usuarioRepository.findAll().stream()
+				.filter(usuario -> usuario.getRol() != null && rolNombre.equals(usuario.getRol().getNombre()))
+				.map(usuarioMapper::usuarioToUsuarioDTO).collect(Collectors.toList());
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public List<UsuarioDTO> findByTipoDocumento(String tipoDocumentoNombre) {
+		log.info("Buscando usuarios por tipo de documento: {}", tipoDocumentoNombre);
+		// Similar al método anterior, filtramos por nombre de tipo documento
+		return usuarioRepository.findAll().stream()
+				.filter(usuario -> usuario.getTipoDocumento() != null
+						&& tipoDocumentoNombre.equals(usuario.getTipoDocumento().getNombre()))
+				.map(usuarioMapper::usuarioToUsuarioDTO).collect(Collectors.toList());
+	}
+
+	@Override
+	@Transactional
+	public UsuarioResponseDTO partialUpdate(Integer id, UsuarioPatchDTO usuarioPatchDTO) {
+		log.info("Actualización parcial del usuario con ID: {}", id);
+
+		// Buscar usuario existente
+		UsuarioEntity usuarioExistente = usuarioRepository.findById(id)
+				.orElseThrow(() -> new RuntimeException("Usuario no encontrado con ID: " + id));
+
+		// Actualizar solo los campos que no son null en el DTO
+		if (usuarioPatchDTO.getSexo() != null) {
+			usuarioExistente.setSexo(usuarioPatchDTO.getSexo());
+		}
+
+		if (usuarioPatchDTO.getNombre() != null) {
+			usuarioExistente.setNombre(usuarioPatchDTO.getNombre());
+		}
+
+		if (usuarioPatchDTO.getSegundoNombre() != null) {
+			usuarioExistente.setSegundoNombre(usuarioPatchDTO.getSegundoNombre());
+		}
+
+		if (usuarioPatchDTO.getApellidoPaterno() != null) {
+			usuarioExistente.setApellidoPaterno(usuarioPatchDTO.getApellidoPaterno());
+		}
+
+		if (usuarioPatchDTO.getApellidoMaterno() != null) {
+			usuarioExistente.setApellidoMaterno(usuarioPatchDTO.getApellidoMaterno());
+		}
+
+		if (usuarioPatchDTO.getTelefono() != null) {
+			usuarioExistente.setTelefono(usuarioPatchDTO.getTelefono());
+		}
+
+		if (usuarioPatchDTO.getEmail() != null) {
+			// Validar email único si cambió
+			if (!usuarioExistente.getEmail().equals(usuarioPatchDTO.getEmail())
+					&& usuarioRepository.existsByEmail(usuarioPatchDTO.getEmail())) {
+				throw new RuntimeException("El email ya está registrado");
+			}
+			usuarioExistente.setEmail(usuarioPatchDTO.getEmail());
+		}
+
+		if (usuarioPatchDTO.getPassword() != null && !usuarioPatchDTO.getPassword().trim().isEmpty()) {
+			usuarioExistente.setPassword(passwordEncoder.encode(usuarioPatchDTO.getPassword()));
+		}
+
+		if (usuarioPatchDTO.getTipoDocumentoId() != null) {
+			TipoDocumentoEntity tipoDoc = new TipoDocumentoEntity();
+			tipoDoc.setId(usuarioPatchDTO.getTipoDocumentoId());
+			usuarioExistente.setTipoDocumento(tipoDoc);
+		}
+
+		if (usuarioPatchDTO.getRolId() != null) {
+			RolEntity rol = new RolEntity();
+			rol.setId(usuarioPatchDTO.getRolId());
+			usuarioExistente.setRol(rol);
+		}
+
+		if (usuarioPatchDTO.getEstado() != null) {
+			usuarioExistente.setEstado(usuarioPatchDTO.getEstado());
+		}
+
+		// Guardar cambios
+		UsuarioEntity usuarioActualizado = usuarioRepository.save(usuarioExistente);
+
+		// Recargar la entidad con las relaciones completas
+		UsuarioEntity usuarioCompleto = usuarioRepository.findById(usuarioActualizado.getId())
+				.orElseThrow(() -> new RuntimeException("Error al recuperar usuario actualizado"));
+
+		// Crear respuesta
+		UsuarioResponseDTO response = usuarioMapper.usuarioToUsuarioResponseDTO(usuarioCompleto);
+		response.setMensaje("Usuario actualizado exitosamente");
+
+		log.info("Usuario actualizado con ID: {}", id);
+		return response;
 	}
 }
